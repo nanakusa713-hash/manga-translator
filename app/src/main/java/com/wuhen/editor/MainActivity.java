@@ -56,6 +56,8 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
+        // PDF 中文字型對照表（cmaps）要從 app 內的檔案讀取
+        s.setAllowFileAccessFromFileURLs(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
@@ -68,10 +70,11 @@ public class MainActivity extends Activity {
                 fileCallback = cb;
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("image/*");
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf"});
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                 try {
-                    startActivityForResult(Intent.createChooser(i, "選擇圖片"), PICK_IMAGE);
+                    startActivityForResult(Intent.createChooser(i, "選擇圖片或 PDF"), PICK_IMAGE);
                 } catch (Exception e) {
                     fileCallback = null;
                     return false;
@@ -155,6 +158,39 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** PDF 存到 Download/無痕修圖 */
+    private String saveDownload(byte[] bytes, String name, String mime) throws IOException {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentResolver r = getContentResolver();
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + FOLDER);
+            Uri uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) return "無法建立檔案";
+            try (OutputStream o = r.openOutputStream(uri)) {
+                if (o == null) return "無法寫入檔案";
+                o.write(bytes);
+            }
+            return "ok";
+        }
+        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2));
+            return "請允許儲存權限後再按一次";
+        }
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), FOLDER);
+        if (!dir.exists() && !dir.mkdirs()) return "無法建立資料夾";
+        File f = new File(dir, name);
+        int n = 1;
+        String base = name.replaceAll("\\.[^.]+$", ""), ext = name.substring(base.length());
+        while (f.exists()) f = new File(dir, base + "(" + (n++) + ")" + ext);
+        try (FileOutputStream o = new FileOutputStream(f)) {
+            o.write(bytes);
+        }
+        MediaScannerConnection.scanFile(this, new String[]{f.getAbsolutePath()}, new String[]{mime}, null);
+        return "ok";
+    }
+
     private class Bridge {
         @JavascriptInterface
         public boolean canOverwrite() {
@@ -197,6 +233,7 @@ public class MainActivity extends Activity {
         public String saveImage(String base64, String name, String mime) {
             try {
                 byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                if ("application/pdf".equals(mime)) return saveDownload(bytes, name, mime);
                 if (Build.VERSION.SDK_INT >= 29) {
                     ContentResolver r = getContentResolver();
                     ContentValues v = new ContentValues();
